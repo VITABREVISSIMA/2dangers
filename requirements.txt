@@ -1,0 +1,6 @@
+spacy>=3.7.0
+# After installing spacy, download the English model:
+# python -m spacy download en_core_web_sm
+#
+# Optional: for larger / more accurate NER use en_core_web_lg or en_core_web_trf
+# python -m spacy download en_core_web_lg
