@@ -119,9 +119,11 @@ def _isoify_date(raw: str) -> str:
     return raw.strip()
 
 
+_MAX_DURATION_VALUE = 99_999  # sanity cap; ~11 years in hours
+
 def _to_iso_duration(value: str, unit: str) -> str:
     """Convert plain duration string to ISO 8601 duration."""
-    v = int(value)
+    v = min(int(value), _MAX_DURATION_VALUE)
     u = unit.lower()
     if u.startswith("hour") or u.startswith("hr"):
         return f"PT{v}H"
@@ -130,6 +132,19 @@ def _to_iso_duration(value: str, unit: str) -> str:
     if u.startswith("sec"):
         return f"PT{v}S"
     return f"PT{v}M"
+
+
+_CURRENCY_CODES = {
+    "EUR": "EUR", "GBP": "GBP", "USD": "USD",
+    "dollar": "USD", "dollars": "USD", "$": "USD",
+}
+
+def _detect_currency(price_str: str) -> str:
+    """Infer ISO 4217 currency code from a raw price string."""
+    for token, code in _CURRENCY_CODES.items():
+        if token in price_str:
+            return code
+    return "USD"  # default
 
 
 def _jsonld_wrap(schema_type: str, props: dict[str, Any]) -> dict[str, Any]:
@@ -241,10 +256,11 @@ class _ProductExtractor(_Extractor):
         price_raw = _first(_PATTERNS["price"], text)
         if price_raw:
             digits = re.sub(r"[^\d.]", "", price_raw)
+            currency = _detect_currency(price_raw)
             props["offers"] = {
                 "@type": "Offer",
                 "price": digits,
-                "priceCurrency": "USD",
+                "priceCurrency": currency,
             }
         url = _first(_PATTERNS["url"], text)
         if url: props["url"] = url
@@ -395,7 +411,7 @@ class _JobPostingExtractor(_Extractor):
             props["baseSalary"] = {
                 "@type": "MonetaryAmount",
                 "value": re.sub(r"[^\d.]", "", salary_m.group(0)),
-                "currency": "USD",
+                "currency": _detect_currency(salary_m.group(0)),
             }
 
         # Job title: heuristic - first noun phrase after "position" or "job title"
@@ -454,7 +470,18 @@ class TextToSchemaMapper:
         if spaCy is not installed or the model is unavailable.
     """
 
-    def __init__(self, spacy_model: str = "en_core_web_sm"):
+    #: Hard ceiling on input length. Override at construction time if needed.
+    #: Prevents resource exhaustion from arbitrarily large strings.
+    MAX_INPUT_CHARS_DEFAULT = 100_000  # ~20,000 words
+
+    def __init__(
+        self,
+        spacy_model: str = "en_core_web_sm",
+        max_input_chars: int = MAX_INPUT_CHARS_DEFAULT,
+    ):
+        if max_input_chars < 1:
+            raise ValueError("max_input_chars must be a positive integer")
+        self.max_input_chars = max_input_chars
         self._nlp = None
         if _SPACY_AVAILABLE:
             try:
@@ -501,6 +528,20 @@ class TextToSchemaMapper:
         if not text:
             return {"@context": "https://schema.org", "@type": "Thing"}
 
+        # Validate caller-supplied type against the known whitelist to prevent
+        # arbitrary content being injected into the @type field.
+        if schema_type is not None and schema_type not in _EXTRACTORS:
+            raise ValueError(
+                f"Unknown schema_type {schema_type!r}. "
+                f"Allowed values: {sorted(_EXTRACTORS)}"
+            )
+
+        if len(text) > self.max_input_chars:
+            raise ValueError(
+                f"Input exceeds max_input_chars limit ({self.max_input_chars}). "
+                "Truncate before calling map()."
+            )
+
         nlp_doc = self._nlp(text) if self._nlp else None
 
         detected_type = schema_type or _detect_document_type(text)
@@ -545,17 +586,41 @@ class TextToSchemaMapper:
         return results
 
     def to_json(self, text: str, **kwargs) -> str:
-        """Return the JSON-LD output as a formatted JSON string."""
-        return json.dumps(self.map(text, **kwargs), indent=2, ensure_ascii=False)
+        """Return the JSON-LD output as a formatted JSON string.
+
+        The output is safe for embedding inside an HTML
+        ``<script type="application/ld+json">`` block: the characters
+        ``<``, ``>``, ``&``, and ``'`` are unicode-escaped so that a
+        string like ``</script>`` cannot break out of the enclosing tag.
+        """
+        raw = json.dumps(self.map(text, **kwargs), indent=2, ensure_ascii=False)
+        # Escape characters that are dangerous inside HTML script blocks.
+        # This mirrors what Django's json_script filter does.
+        return (
+            raw
+            .replace("&", r"\u0026")
+            .replace("<", r"\u003c")
+            .replace(">", r"\u003e")
+            .replace("'", r"\u0027")
+        )
 
 
 # ---------------------------------------------------------------------------
 # Convenience function
 # ---------------------------------------------------------------------------
 
+_default_mapper: TextToSchemaMapper | None = None
+
+
 def map_text(text: str, **kwargs) -> dict[str, Any]:
-    """Module-level convenience wrapper around :class:`TextToSchemaMapper`."""
-    return TextToSchemaMapper().map(text, **kwargs)
+    """Module-level convenience wrapper around :class:`TextToSchemaMapper`.
+
+    Re-uses a shared mapper instance so the spaCy model is loaded only once.
+    """
+    global _default_mapper
+    if _default_mapper is None:
+        _default_mapper = TextToSchemaMapper()
+    return _default_mapper.map(text, **kwargs)
 
 
 # ---------------------------------------------------------------------------
