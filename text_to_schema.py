@@ -15,8 +15,11 @@ Dependencies:
 
 import re
 import json
+import logging
 from datetime import datetime
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 try:
     import spacy
@@ -488,10 +491,10 @@ class TextToSchemaMapper:
                 import spacy
                 self._nlp = spacy.load(spacy_model)
             except OSError:
-                print(
-                    f"[TextToSchemaMapper] spaCy model '{spacy_model}' not found. "
-                    "Running in heuristics-only mode. "
-                    f"Install with: python -m spacy download {spacy_model}"
+                logger.warning(
+                    "spaCy model %r not found; running in heuristics-only mode. "
+                    "Install with: python -m spacy download %s",
+                    spacy_model, spacy_model,
                 )
 
     # ------------------------------------------------------------------
@@ -567,6 +570,12 @@ class TextToSchemaMapper:
         text = text.strip()
         if not text:
             return []
+
+        if len(text) > self.max_input_chars:
+            raise ValueError(
+                f"Input exceeds max_input_chars limit ({self.max_input_chars}). "
+                "Truncate before calling map_multiple()."
+            )
 
         nlp_doc = self._nlp(text) if self._nlp else None
         lower = text.lower()
