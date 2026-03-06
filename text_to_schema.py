@@ -69,7 +69,7 @@ DOCUMENT_TYPE_SIGNALS: list[tuple[str, list[str]]] = [
 
 # Regex patterns for extracting specific values
 _PATTERNS = {
-    "url":      re.compile(r"https?://[^\s,\"'<>]+", re.I),
+    "url":      re.compile(r"https?://[^\s,\"'<>]+(?<![.,;!?:])", re.I),
     "email":    re.compile(r"[\w.+-]+@[\w-]+\.[a-z]{2,}", re.I),
     "phone":    re.compile(r"\(?\+?[\d][\d\s\-\(\)]{7,}\d"),
     "price":    re.compile(r"\$\s?\d[\d,]*(?:\.\d{2})?|\d[\d,]*(?:\.\d{2})?\s?(?:USD|EUR|GBP|dollars?)", re.I),
@@ -243,6 +243,13 @@ class _EventExtractor(_Extractor):
             if dates:   props["startDate"] = _isoify_date(dates[0])
             if len(dates) > 1: props["endDate"] = _isoify_date(dates[1])
             if orgs:    props["organizer"] = {"@type": "Organization", "name": orgs[0]}
+        # Regex-based date fallback when spaCy is unavailable
+        if "startDate" not in props:
+            date_matches = _PATTERNS["date"].findall(text)
+            if date_matches:
+                props["startDate"] = _isoify_date(date_matches[0])
+            if len(date_matches) > 1:
+                props["endDate"] = _isoify_date(date_matches[1])
         url = _first(_PATTERNS["url"], text)
         if url: props["url"] = url
         return props
